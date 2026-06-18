@@ -22,6 +22,7 @@ import (
 	"os"
 
 	"contentways.dev/contentways/poweradmin-operator/internal/controller"
+	"contentways.dev/contentways/poweradmin-operator/internal/paclient"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -181,20 +182,25 @@ func main() {
 		os.Exit(1)
 	}
 
+	clientFactory := &paclient.SecretFactory{
+		Client:     mgr.GetClient(),
+		SecretName: credentialsSecretName,
+	}
+
 	// +kubebuilder:scaffold:builder
 	if err := (&controller.DNSZoneReconciler{
-		Client:                mgr.GetClient(),
-		Scheme:                mgr.GetScheme(),
-		CredentialsSecretName: credentialsSecretName,
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Clients: clientFactory,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "dnszone")
 		os.Exit(1)
 	}
 
 	if err := (&controller.DNSRecordReconciler{
-		Client:                mgr.GetClient(),
-		Scheme:                mgr.GetScheme(),
-		CredentialsSecretName: credentialsSecretName,
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Clients: clientFactory,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "dnsrecord")
 		os.Exit(1)

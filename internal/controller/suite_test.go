@@ -94,28 +94,21 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
+	clientFactory := fakeFactory{client: &poweradmin.Client{
+		Zone:   sharedMockZone,
+		Record: sharedMockRecord,
+	}}
+
 	Expect((&DNSZoneReconciler{
-		Client:                k8sClient,
-		Scheme:                scheme.Scheme,
-		CredentialsSecretName: "poweradmin-credentials",
-		NewClient: func(_, _ string) (*poweradmin.Client, error) {
-			return &poweradmin.Client{
-				Zone: sharedMockZone,
-				Record: sharedMockRecord,
-			}, nil
-		},
+		Client:  k8sClient,
+		Scheme:  scheme.Scheme,
+		Clients: clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	Expect((&DNSRecordReconciler{
-		Client:                k8sClient,
-		Scheme:                scheme.Scheme,
-		CredentialsSecretName: "poweradmin-credentials",
-		NewClient: func(_, _ string) (*poweradmin.Client, error) {
-			return &poweradmin.Client{
-				Zone: sharedMockZone,
-				Record: sharedMockRecord,
-			}, nil
-		},
+		Client:  k8sClient,
+		Scheme:  scheme.Scheme,
+		Clients: clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	go func() {
