@@ -1,5 +1,6 @@
 {{/*
-Expand the name of the chart.
+Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
 */}}
 {{- define "chart.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
