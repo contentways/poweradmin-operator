@@ -1,4 +1,6 @@
-# Build the manager binary
+# Copyright 2026 Patrick Omland.
+# SPDX-License-Identifier: Apache-2.0
+
 FROM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH

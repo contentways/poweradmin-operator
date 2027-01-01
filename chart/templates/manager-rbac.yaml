@@ -1,18 +1,22 @@
+{{/*
+Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
+*/}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "chart.fullname" . }}-manager-role
+  name: {{ include "chart.resourceName" (list . "-manager-role") }}
   labels:
   {{- include "chart.labels" . | nindent 4 }}
 rules:
 - apiGroups:
   - ""
+  resourceNames:
+  - {{ include "chart.credentialsSecretName" . | quote }}
   resources:
   - secrets
   verbs:
   - get
-  - list
-  - watch
 - apiGroups:
   - dns.contentways.org
   resources:
@@ -46,13 +50,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "chart.fullname" . }}-manager-rolebinding
+  name: {{ include "chart.resourceName" (list . "-manager-rolebinding") }}
   labels:
   {{- include "chart.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: '{{ include "chart.fullname" . }}-manager-role'
+  name: '{{ include "chart.resourceName" (list . "-manager-role") }}'
 subjects:
 - kind: ServiceAccount
   name: '{{ include "chart.serviceAccountName" . }}'

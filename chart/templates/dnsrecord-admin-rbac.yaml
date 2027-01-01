@@ -1,7 +1,11 @@
+{{/*
+Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
+*/}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "chart.fullname" . }}-dnsrecord-admin-role
+  name: {{ include "chart.resourceName" (list . "-dnsrecord-admin-role") }}
   labels:
   {{- include "chart.labels" . | nindent 4 }}
 rules:

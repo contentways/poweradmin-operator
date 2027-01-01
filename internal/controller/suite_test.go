@@ -1,5 +1,6 @@
 /*
 Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -35,7 +36,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	poweradmin "contentways.dev/contentways/poweradmin-go/v2/poweradmin"
 	dnsv1alpha1 "contentways.dev/contentways/poweradmin-operator/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
@@ -47,8 +47,7 @@ var (
 	cfg       *rest.Config
 	k8sClient client.Client
 
-	sharedMockZone   *MockZoneClient
-	sharedMockRecord *MockRecordClient
+	clientFactory fakeFactory
 )
 
 func TestControllers(t *testing.T) {
@@ -85,9 +84,6 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 
-	sharedMockZone = &MockZoneClient{}
-	sharedMockRecord = &MockRecordClient{}
-
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
 		Metrics: metricsserver.Options{BindAddress: "0"},
@@ -95,27 +91,15 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect((&DNSZoneReconciler{
-		Client:                k8sClient,
-		Scheme:                scheme.Scheme,
-		CredentialsSecretName: "poweradmin-credentials",
-		NewClient: func(_, _ string) (*poweradmin.Client, error) {
-			return &poweradmin.Client{
-				Zone: sharedMockZone,
-				Record: sharedMockRecord,
-			}, nil
-		},
+		Client:  k8sClient,
+		Scheme:  scheme.Scheme,
+		Clients: &clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	Expect((&DNSRecordReconciler{
-		Client:                k8sClient,
-		Scheme:                scheme.Scheme,
-		CredentialsSecretName: "poweradmin-credentials",
-		NewClient: func(_, _ string) (*poweradmin.Client, error) {
-			return &poweradmin.Client{
-				Zone: sharedMockZone,
-				Record: sharedMockRecord,
-			}, nil
-		},
+		Client:  k8sClient,
+		Scheme:  scheme.Scheme,
+		Clients: &clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	go func() {

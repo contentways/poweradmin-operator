@@ -8,7 +8,7 @@ A Kubernetes operator for managing DNS zones and records via
 
 - **`DNSZone`** — create, update, and delete DNS zones in Poweradmin
 - **`DNSRecord`** — manage individual DNS records (A, AAAA, CNAME, MX, TXT, ...)
-- **Per-namespace credentials** — each namespace uses its own Poweradmin account via a Kubernetes Secret, making the operator safe for multi-tenant clusters
+- **Per-namespace credentials** — each namespace uses its own Poweradmin account via a Kubernetes Secret
 - **Finalizer-based cleanup** — zones and records are deleted from Poweradmin before the Kubernetes resource is removed
 
 ## Installation
@@ -131,19 +131,40 @@ www-example-org   example.org  www    A      1.2.3.4   3600   True
 
 | Value                              | Default                                       | Description                          |
 | ---------------------------------- | --------------------------------------------- | ------------------------------------ |
-| `image.repository`                 | `contentwaysorg/poweradmin-operator`          | Container image                      |
-| `image.tag`                        | Chart appVersion                              | Image tag                            |
-| `poweradmin.credentialsSecretName` | `poweradmin-credentials`                      | Secret name to look up per namespace |
-| `replicaCount`                     | `1`                                            | Number of operator replicas          |
-| `leaderElection.enabled`           | `false`                                        | Enable leader election for HA        |
-| `crds.install`                     | `true`                                         | Install CRDs as Helm hooks           |
-| `metrics.enabled`                  | `true`                                         | Expose Prometheus metrics            |
+| `controllerManager.manager.image.repository` | `contentwaysorg/poweradmin-operator` | Container image |
+| `controllerManager.manager.image.tag` | Chart appVersion | Image tag |
+| `controllerManager.replicas` | `1` | Number of operator replicas |
+| `poweradmin.credentialsSecretName` | `poweradmin-credentials` | Secret name for both the manager and its RBAC rule |
+| `poweradmin.allowHTTP` | `false` | Allow plaintext HTTP for local development |
+
+### Upgrading existing installations
+
+- Set `POWERADMIN_URL` to the final HTTPS endpoint before upgrading. A deployment
+  path is supported. URLs with user information, queries or fragments are rejected.
+  The operator does not follow redirects. For local testing only, use
+  `--set poweradmin.allowHTTP=true` or the manager flag `--allow-http`.
+  HTTP sends the API key in plaintext.
+- Upgrade RBAC together with the manager. Helm honors an existing
+  `--credentials-secret-name` argument in `controllerManager.manager.args`.
+  Remove that override before switching to `poweradmin.credentialsSecretName`.
+  For Kustomize, change the manager flag and the Secret rule's `resourceNames`
+  together in your overlay.
+- The default release name remains `poweradmin-operator`. Long resource names
+  are shortened with a hash before the suffix. Check `helm template` for renamed
+  resources if you use custom names. If you previously deployed the development
+  chart with `padmin-operator`, keep that `nameOverride` to preserve selectors.
 
 ## Multi-tenancy
 
 Each namespace manages its own Poweradmin credentials — a DNSZone or DNSRecord
 in namespace `team-a` will use the Secret `poweradmin-credentials` from
-`team-a`, completely isolated from other namespaces.
+`team-a`. The operator reads that Secret directly on every reconciliation.
+Rotation takes effect on the next reconciliation (normally within five minutes
+for healthy resources). Changes to Secrets alone do not trigger reconciliation.
+
+The ClusterRole permits only `get` on the configured Secret name across namespaces.
+Use this name exclusively for operator credentials. Restrict who can modify these
+Secrets and use network policies to limit the operator's outbound connections.
 
 ```
 namespace: team-a          namespace: team-b
@@ -160,8 +181,7 @@ make test
 # Run locally against a kind cluster
 kind create cluster --name poweradmin-operator
 make install
-POWERADMIN_URL=https://dns.example.com \
-POWERADMIN_API_KEY=your-key \
+# Create the namespace Secret as described above before applying examples.
 make run
 ```
 

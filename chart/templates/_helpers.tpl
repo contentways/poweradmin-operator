@@ -1,26 +1,43 @@
 {{/*
-Expand the name of the chart.
+Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
 */}}
 {{- define "chart.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{/*
-Create a default fully qualified app name.
-We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
-If release name contains chart name it will be used as a full name.
-*/}}
-{{- define "chart.fullname" -}}
-{{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
+{{/* Keep the suffix intact and distinguish long names with a common prefix. */}}
+{{- define "chart.resourceName" -}}
+{{- $ctx := index . 0 -}}
+{{- $suffix := index . 1 -}}
+{{- $name := default $ctx.Chart.Name $ctx.Values.nameOverride -}}
+{{- $base := $ctx.Release.Name -}}
+{{- if not (contains $name $base) -}}
+{{- $base = printf "%s-%s" $base $name -}}
+{{- end -}}
+{{- $base = default $base $ctx.Values.fullnameOverride -}}
+{{- if gt (add (len $base) (len $suffix)) 63 -}}
+{{- $prefix := trunc (int (sub 54 (len $suffix))) $base | trimSuffix "-" -}}
+{{- $base = printf "%s-%s" $prefix (sha256sum $base | trunc 8) -}}
+{{- end -}}
+{{- printf "%s%s" $base $suffix -}}
 {{- end }}
-{{- end }}
+
+{{/* Preserve existing manager argument overrides when restricting Secret access. */}}
+{{- define "chart.credentialsSecretName" -}}
+{{- $name := default "poweradmin-credentials" (default dict .Values.poweradmin).credentialsSecretName -}}
+{{- $args := .Values.controllerManager.manager.args -}}
+{{- range $i, $arg := $args -}}
+{{- if hasPrefix "--credentials-secret-name=" $arg -}}
+{{- $name = trimPrefix "--credentials-secret-name=" $arg -}}
+{{- else if eq $arg "--credentials-secret-name" -}}
+{{- $name = index $args (int (add1 $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) -}}
+{{- fail "Invalid credentials Secret name" -}}
+{{- end -}}
+{{- $name -}}
 {{- end }}
 
 {{/*
@@ -54,7 +71,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Create the name of the service account to use
 */}}
 {{- define "chart.serviceAccountName" -}}
-{{- $default := (include "chart.fullname" .) }}
+{{- $default := (include "chart.resourceName" (list . "")) }}
 {{- with .Values.serviceAccount }}
 {{- if .create }}
 {{- default $default .name }}

@@ -1,5 +1,6 @@
 /*
 Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -39,12 +40,7 @@ var _ = Describe("DNSZoneReconciler", func() {
 	var mockZone *MockZoneClient
 	var mockRecord *MockRecordClient
 
-	BeforeEach(func() {
-		mockZone = sharedMockZone
-		mockRecord = sharedMockRecord
-		mockZone.ExpectedCalls = nil
-		mockZone.Calls = nil
-	})
+	BeforeEach(func() { mockZone, mockRecord = clientFactory.reset() })
 
 	Context("when creating a DNSZone", func() {
 		It("should create the zone in Poweradmin and set Ready=True", func() {
@@ -93,6 +89,9 @@ var _ = Describe("DNSZoneReconciler", func() {
 			Expect(string(cond.Status)).To(Equal("True"))
 
 			Expect(k8sClient.Delete(context.Background(), updated)).To(Succeed())
+			Eventually(func() error {
+				return k8sClient.Get(context.Background(), types.NamespacedName{Name: updated.Name, Namespace: updated.Namespace}, &dnsv1alpha1.DNSZone{})
+			}, timeout, interval).Should(MatchError(ContainSubstring("not found")))
 		})
 	})
 

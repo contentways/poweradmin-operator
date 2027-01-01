@@ -1,5 +1,6 @@
 /*
 Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -21,11 +22,7 @@ import (
 	"fmt"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -33,31 +30,24 @@ import (
 
 	poweradmin "contentways.dev/contentways/poweradmin-go/v2/poweradmin"
 	dnsv1alpha1 "contentways.dev/contentways/poweradmin-operator/api/v1alpha1"
+	"contentways.dev/contentways/poweradmin-operator/internal/paclient"
 )
 
-const (
-	finalizerName  = "dns.contentways.org/finalizer"
-	conditionReady = "Ready"
-
-	reasonSynced       = "Synced"
-	reasonSyncFailed   = "SyncFailed"
-	reasonDeleteFailed = "DeleteFailed"
-)
+const finalizerName = "dns.contentways.org/finalizer"
 
 // DNSZoneReconciler reconciles a DNSZone object.
 type DNSZoneReconciler struct {
 	client.Client
-	Scheme                *runtime.Scheme
-	CredentialsSecretName string
-	// NewClient can be overridden in tests to inject a mock client.
-	// If nil, credentials are read from the namespace Secret.
-	NewClient func(url, apiKey string) (*poweradmin.Client, error)
+	apiReader client.Reader
+	Scheme    *runtime.Scheme
+	// Clients builds a Poweradmin API client for the reconciled namespace.
+	Clients paclient.Factory
 }
 
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,resourceNames=poweradmin-credentials,verbs=get
 
 // Reconcile moves the current state of the DNSZone closer to the desired state.
 func (r *DNSZoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -68,9 +58,10 @@ func (r *DNSZoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	paClient, err := r.buildClient(ctx, req.Namespace)
+	paClient, err := r.Clients.ClientForNamespace(ctx, req.Namespace)
 	if err != nil {
-		return ctrl.Result{}, r.setConditionFailed(ctx, zone, "CredentialsNotFound", err.Error())
+		reason, message := credentialCondition(err)
+		return ctrl.Result{}, r.failed(ctx, zone, reason, message, err)
 	}
 
 	if !zone.DeletionTimestamp.IsZero() {
@@ -101,7 +92,7 @@ func (r *DNSZoneReconciler) reconcileCreate(ctx context.Context, zone *dnsv1alph
 		Masters: zone.Spec.Masters,
 	})
 	if err != nil {
-		return ctrl.Result{}, r.setConditionFailed(ctx, zone, reasonSyncFailed, fmt.Sprintf("create zone: %s", err))
+		return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "create zone failed", err)
 	}
 
 	// Create NS records for each nameserver
@@ -113,14 +104,15 @@ func (r *DNSZoneReconciler) reconcileCreate(ctx context.Context, zone *dnsv1alph
 			TTL:     3600,
 		})
 		if err != nil {
-			return ctrl.Result{}, r.setConditionFailed(ctx, zone, reasonSyncFailed, fmt.Sprintf("create NS record for %s: %s", ns, err))
+			return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "create NS record failed", err)
 		}
 	}
 
+	before := zone.DeepCopy()
 	zone.Status.ZoneID = id
-	r.setConditionReady(zone, reasonSynced, "Zone created successfully")
+	markReady(&zone.Status.Conditions, zone.Generation, "Zone created successfully")
 
-	if err := r.Status().Update(ctx, zone); err != nil {
+	if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update status after create: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
@@ -134,18 +126,20 @@ func (r *DNSZoneReconciler) reconcileUpdate(ctx context.Context, zone *dnsv1alph
 	})
 	if err != nil {
 		if poweradmin.IsNotFound(err) {
+			before := zone.DeepCopy()
 			zone.Status.ZoneID = 0
-			if err := r.Status().Update(ctx, zone); err != nil {
+			if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 				return ctrl.Result{}, fmt.Errorf("reset after external deletion: %w", err)
 			}
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
-		return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.setConditionFailed(ctx, zone, reasonSyncFailed, fmt.Sprintf("update zone: %s", err))
+		return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "update zone failed", err)
 	}
 
-	r.setConditionReady(zone, reasonSynced, "Zone synced successfully")
+	before := zone.DeepCopy()
+	markReady(&zone.Status.Conditions, zone.Generation, "Zone synced successfully")
 
-	if err := r.Status().Update(ctx, zone); err != nil {
+	if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update status after update: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
@@ -158,7 +152,7 @@ func (r *DNSZoneReconciler) reconcileDelete(ctx context.Context, zone *dnsv1alph
 		log.Info("Deleting zone from Poweradmin", "zone", zone.Spec.Name, "id", zone.Status.ZoneID)
 		_, err := paClient.Zone.Delete(ctx, zone.Status.ZoneID)
 		if err != nil && !poweradmin.IsNotFound(err) {
-			return ctrl.Result{}, r.setConditionFailed(ctx, zone, reasonDeleteFailed, fmt.Sprintf("delete zone: %s", err))
+			return ctrl.Result{}, r.failed(ctx, zone, reasonDeleteFailed, "delete zone failed", err)
 		}
 	}
 
@@ -171,61 +165,19 @@ func (r *DNSZoneReconciler) reconcileDelete(ctx context.Context, zone *dnsv1alph
 	return ctrl.Result{}, nil
 }
 
-// buildClient returns a Poweradmin client. In tests, NewClient can be overridden.
-func (r *DNSZoneReconciler) buildClient(ctx context.Context, namespace string) (*poweradmin.Client, error) {
-	if r.NewClient != nil {
-		return r.NewClient("", "")
-	}
-	return r.newPoweradminClient(ctx, namespace)
+func zoneStatus(obj *dnsv1alpha1.DNSZone) dnsv1alpha1.DNSZoneStatus {
+	return obj.Status
 }
 
-// newPoweradminClient reads credentials from the namespace Secret and builds a client.
-func (r *DNSZoneReconciler) newPoweradminClient(ctx context.Context, namespace string) (*poweradmin.Client, error) {
-	secret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{
-		Name:      r.CredentialsSecretName,
-		Namespace: namespace,
-	}, secret); err != nil {
-		return nil, fmt.Errorf("get credentials secret %q in namespace %q: %w", r.CredentialsSecretName, namespace, err)
-	}
-
-	url := string(secret.Data["POWERADMIN_URL"])
-	apiKey := string(secret.Data["POWERADMIN_API_KEY"])
-
-	if url == "" || apiKey == "" {
-		return nil, fmt.Errorf("secret %q in namespace %q must contain POWERADMIN_URL and POWERADMIN_API_KEY", r.CredentialsSecretName, namespace)
-	}
-
-	return poweradmin.NewClient(
-		poweradmin.WithBaseURL(url),
-		poweradmin.WithAPIKey(apiKey),
-	)
-}
-
-func (r *DNSZoneReconciler) setConditionReady(zone *dnsv1alpha1.DNSZone, reason, message string) {
-	meta.SetStatusCondition(&zone.Status.Conditions, metav1.Condition{
-		Type:               conditionReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: zone.Generation,
-	})
-}
-
-func (r *DNSZoneReconciler) setConditionFailed(ctx context.Context, zone *dnsv1alpha1.DNSZone, reason, message string) error {
-	meta.SetStatusCondition(&zone.Status.Conditions, metav1.Condition{
-		Type:               conditionReady,
-		Status:             metav1.ConditionFalse,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: zone.Generation,
-	})
-	_ = r.Status().Update(ctx, zone)
-	return fmt.Errorf("%s", message)
+func (r *DNSZoneReconciler) failed(ctx context.Context, obj *dnsv1alpha1.DNSZone, reason, message string, cause error) error {
+	before := obj.DeepCopy()
+	markFailed(&obj.Status.Conditions, obj.Generation, reason, message)
+	return failure(message, cause, saveStatus(ctx, r.Status(), r.apiReader, before, obj, zoneStatus))
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DNSZoneReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.apiReader = mgr.GetAPIReader()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&dnsv1alpha1.DNSZone{}).
 		Named("dnszone").

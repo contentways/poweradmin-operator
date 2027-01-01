@@ -1,7 +1,11 @@
+{{/*
+Copyright 2026 Patrick Omland.
+SPDX-License-Identifier: Apache-2.0
+*/}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "chart.fullname" . }}-controller-manager
+  name: {{ include "chart.resourceName" (list . "-controller-manager") }}
   labels:
     control-plane: controller-manager
   {{- include "chart.labels" . | nindent 4 }}
@@ -9,20 +13,28 @@ spec:
   replicas: {{ .Values.controllerManager.replicas }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: poweradmin-operator
       control-plane: controller-manager
     {{- include "chart.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: poweradmin-operator
         control-plane: controller-manager
       {{- include "chart.selectorLabels" . | nindent 8 }}
       annotations:
         kubectl.kubernetes.io/default-container: manager
     spec:
       containers:
-      - args: {{- toYaml .Values.controllerManager.manager.args | nindent 8 }}
+      - args:
+        {{- $pa := default dict .Values.poweradmin }}
+        {{- if not (regexMatch "(^| )--credentials-secret-name(=| )" (join " " .Values.controllerManager.manager.args)) }}
+        - {{ printf "--credentials-secret-name=%s" (include "chart.credentialsSecretName" .) | quote }}
+        {{- end }}
+        {{- if eq (default false $pa.allowHTTP) true }}
+        - --allow-http
+        {{- end }}
+        {{- range .Values.controllerManager.manager.args }}
+        - {{ . | quote }}
+        {{- end }}
         command:
         - /manager
         env:
