@@ -1,5 +1,17 @@
 # Changelog
 
+## [v1.2.0](https://github.com/contentways/poweradmin-operator/releases/tag/v1.2.0)
+
+### Features
+
+- remove duplicate logic, create secret client
+- Add SPDX LICENSE Identifier
+
+### Bug Fixes
+
+- **chart**: nameOverride
+- **operator**: restrict credential access and handle status conflicts
+
 ## [v1.1.0](https://github.com/Contentways/poweradmin-operator/releases/tag/v1.1.0)
 
 ### Features
