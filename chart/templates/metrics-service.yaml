@@ -5,14 +5,13 @@ SPDX-License-Identifier: Apache-2.0
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "chart.fullname" . }}-controller-manager-metrics-service
+  name: {{ include "chart.resourceName" (list . "-controller-manager-metrics-service") }}
   labels:
     control-plane: controller-manager
   {{- include "chart.labels" . | nindent 4 }}
 spec:
   type: {{ .Values.metricsService.type }}
   selector:
-    app.kubernetes.io/name: poweradmin-operator
     control-plane: controller-manager
     {{- include "chart.selectorLabels" . | nindent 4 }}
   ports:

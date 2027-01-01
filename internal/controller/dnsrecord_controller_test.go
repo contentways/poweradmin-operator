@@ -42,15 +42,7 @@ var _ = Describe("DNSRecordReconciler", func() {
 		mockRecord *MockRecordClient
 	)
 
-	BeforeEach(func() {
-		mockZone = sharedMockZone
-		mockZone.ExpectedCalls = nil
-		mockZone.Calls = nil
-
-		mockRecord = sharedMockRecord
-		mockRecord.ExpectedCalls = nil
-		mockRecord.Calls = nil
-	})
+	BeforeEach(func() { mockZone, mockRecord = clientFactory.reset() })
 
 	Context("when creating a DNSRecord", func() {
 		It("should create the record in Poweradmin and set Ready=True", func() {
@@ -92,6 +84,9 @@ var _ = Describe("DNSRecordReconciler", func() {
 			Expect(string(cond.Status)).To(Equal("True"))
 
 			Expect(k8sClient.Delete(context.Background(), updated)).To(Succeed())
+			Eventually(func() error {
+				return k8sClient.Get(context.Background(), types.NamespacedName{Name: updated.Name, Namespace: updated.Namespace}, &dnsv1alpha1.DNSRecord{})
+			}, timeout, interval).Should(MatchError(ContainSubstring("not found")))
 		})
 	})
 

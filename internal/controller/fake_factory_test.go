@@ -19,6 +19,7 @@ package controller
 
 import (
 	"context"
+	"sync/atomic"
 
 	poweradmin "contentways.dev/contentways/poweradmin-go/v2/poweradmin"
 )
@@ -26,9 +27,16 @@ import (
 // fakeFactory implements paclient.Factory and returns a fixed client wired to
 // the test mocks, bypassing Secret lookups.
 type fakeFactory struct {
-	client *poweradmin.Client
+	client atomic.Pointer[poweradmin.Client]
 }
 
-func (f fakeFactory) ClientForNamespace(context.Context, string) (*poweradmin.Client, error) {
-	return f.client, nil
+func (f *fakeFactory) ClientForNamespace(context.Context, string) (*poweradmin.Client, error) {
+	return f.client.Load(), nil
+}
+
+// Each spec owns its mocks. Ongoing reconciliations can finish on the old client.
+func (f *fakeFactory) reset() (*MockZoneClient, *MockRecordClient) {
+	zone, record := &MockZoneClient{}, &MockRecordClient{}
+	f.client.Store(&poweradmin.Client{Zone: zone, Record: record})
+	return zone, record
 }

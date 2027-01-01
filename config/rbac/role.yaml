@@ -6,12 +6,12 @@ metadata:
 rules:
 - apiGroups:
   - ""
+  resourceNames:
+  - poweradmin-credentials
   resources:
   - secrets
   verbs:
   - get
-  - list
-  - watch
 - apiGroups:
   - dns.contentways.org
   resources:

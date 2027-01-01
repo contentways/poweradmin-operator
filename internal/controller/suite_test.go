@@ -36,7 +36,6 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	poweradmin "contentways.dev/contentways/poweradmin-go/v2/poweradmin"
 	dnsv1alpha1 "contentways.dev/contentways/poweradmin-operator/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
@@ -48,8 +47,7 @@ var (
 	cfg       *rest.Config
 	k8sClient client.Client
 
-	sharedMockZone   *MockZoneClient
-	sharedMockRecord *MockRecordClient
+	clientFactory fakeFactory
 )
 
 func TestControllers(t *testing.T) {
@@ -86,30 +84,22 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 
-	sharedMockZone = &MockZoneClient{}
-	sharedMockRecord = &MockRecordClient{}
-
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
 		Metrics: metricsserver.Options{BindAddress: "0"},
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	clientFactory := fakeFactory{client: &poweradmin.Client{
-		Zone:   sharedMockZone,
-		Record: sharedMockRecord,
-	}}
-
 	Expect((&DNSZoneReconciler{
 		Client:  k8sClient,
 		Scheme:  scheme.Scheme,
-		Clients: clientFactory,
+		Clients: &clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	Expect((&DNSRecordReconciler{
 		Client:  k8sClient,
 		Scheme:  scheme.Scheme,
-		Clients: clientFactory,
+		Clients: &clientFactory,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	go func() {

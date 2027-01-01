@@ -38,7 +38,8 @@ const finalizerName = "dns.contentways.org/finalizer"
 // DNSZoneReconciler reconciles a DNSZone object.
 type DNSZoneReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	apiReader client.Reader
+	Scheme    *runtime.Scheme
 	// Clients builds a Poweradmin API client for the reconciled namespace.
 	Clients paclient.Factory
 }
@@ -46,7 +47,7 @@ type DNSZoneReconciler struct {
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=dns.contentways.org,resources=dnszones/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,resourceNames=poweradmin-credentials,verbs=get
 
 // Reconcile moves the current state of the DNSZone closer to the desired state.
 func (r *DNSZoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -59,7 +60,8 @@ func (r *DNSZoneReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	paClient, err := r.Clients.ClientForNamespace(ctx, req.Namespace)
 	if err != nil {
-		return ctrl.Result{}, r.failed(ctx, zone, "CredentialsNotFound", err.Error())
+		reason, message := credentialCondition(err)
+		return ctrl.Result{}, r.failed(ctx, zone, reason, message, err)
 	}
 
 	if !zone.DeletionTimestamp.IsZero() {
@@ -90,7 +92,7 @@ func (r *DNSZoneReconciler) reconcileCreate(ctx context.Context, zone *dnsv1alph
 		Masters: zone.Spec.Masters,
 	})
 	if err != nil {
-		return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, fmt.Sprintf("create zone: %s", err))
+		return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "create zone failed", err)
 	}
 
 	// Create NS records for each nameserver
@@ -102,14 +104,15 @@ func (r *DNSZoneReconciler) reconcileCreate(ctx context.Context, zone *dnsv1alph
 			TTL:     3600,
 		})
 		if err != nil {
-			return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, fmt.Sprintf("create NS record for %s: %s", ns, err))
+			return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "create NS record failed", err)
 		}
 	}
 
+	before := zone.DeepCopy()
 	zone.Status.ZoneID = id
 	markReady(&zone.Status.Conditions, zone.Generation, "Zone created successfully")
 
-	if err := r.Status().Update(ctx, zone); err != nil {
+	if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update status after create: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
@@ -123,18 +126,20 @@ func (r *DNSZoneReconciler) reconcileUpdate(ctx context.Context, zone *dnsv1alph
 	})
 	if err != nil {
 		if poweradmin.IsNotFound(err) {
+			before := zone.DeepCopy()
 			zone.Status.ZoneID = 0
-			if err := r.Status().Update(ctx, zone); err != nil {
+			if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 				return ctrl.Result{}, fmt.Errorf("reset after external deletion: %w", err)
 			}
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
-		return ctrl.Result{RequeueAfter: 5 * time.Minute}, r.failed(ctx, zone, reasonSyncFailed, fmt.Sprintf("update zone: %s", err))
+		return ctrl.Result{}, r.failed(ctx, zone, reasonSyncFailed, "update zone failed", err)
 	}
 
+	before := zone.DeepCopy()
 	markReady(&zone.Status.Conditions, zone.Generation, "Zone synced successfully")
 
-	if err := r.Status().Update(ctx, zone); err != nil {
+	if err := saveStatus(ctx, r.Status(), r.apiReader, before, zone, zoneStatus); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update status after update: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
@@ -147,7 +152,7 @@ func (r *DNSZoneReconciler) reconcileDelete(ctx context.Context, zone *dnsv1alph
 		log.Info("Deleting zone from Poweradmin", "zone", zone.Spec.Name, "id", zone.Status.ZoneID)
 		_, err := paClient.Zone.Delete(ctx, zone.Status.ZoneID)
 		if err != nil && !poweradmin.IsNotFound(err) {
-			return ctrl.Result{}, r.failed(ctx, zone, reasonDeleteFailed, fmt.Sprintf("delete zone: %s", err))
+			return ctrl.Result{}, r.failed(ctx, zone, reasonDeleteFailed, "delete zone failed", err)
 		}
 	}
 
@@ -160,16 +165,19 @@ func (r *DNSZoneReconciler) reconcileDelete(ctx context.Context, zone *dnsv1alph
 	return ctrl.Result{}, nil
 }
 
-// failed marks the Ready condition as failed, persists the status and returns
-// an error carrying the same message.
-func (r *DNSZoneReconciler) failed(ctx context.Context, zone *dnsv1alpha1.DNSZone, reason, message string) error {
-	markFailed(&zone.Status.Conditions, zone.Generation, reason, message)
-	_ = r.Status().Update(ctx, zone)
-	return fmt.Errorf("%s", message)
+func zoneStatus(obj *dnsv1alpha1.DNSZone) dnsv1alpha1.DNSZoneStatus {
+	return obj.Status
+}
+
+func (r *DNSZoneReconciler) failed(ctx context.Context, obj *dnsv1alpha1.DNSZone, reason, message string, cause error) error {
+	before := obj.DeepCopy()
+	markFailed(&obj.Status.Conditions, obj.Generation, reason, message)
+	return failure(message, cause, saveStatus(ctx, r.Status(), r.apiReader, before, obj, zoneStatus))
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DNSZoneReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.apiReader = mgr.GetAPIReader()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&dnsv1alpha1.DNSZone{}).
 		Named("dnszone").

@@ -22,13 +22,26 @@ package paclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pa "contentways.dev/contentways/poweradmin-go/v2/poweradmin"
+)
+
+var (
+	ErrInvalidKey      = errors.New("missing or invalid POWERADMIN_API_KEY")
+	ErrInvalidEndpoint = errors.New("missing or invalid POWERADMIN_URL (HTTPS required unless --allow-http is enabled)")
 )
 
 // Factory returns a Poweradmin API client for a given namespace. Tests inject a
@@ -40,25 +53,53 @@ type Factory interface {
 // SecretFactory reads Poweradmin credentials from a Secret in the reconciled
 // object's namespace and builds an API client from them.
 type SecretFactory struct {
-	Client     client.Client
+	Reader     client.Reader
+	AllowHTTP  bool
 	SecretName string
 }
 
 // ClientForNamespace fetches the credentials Secret and constructs a client.
 func (f *SecretFactory) ClientForNamespace(ctx context.Context, namespace string) (*pa.Client, error) {
 	secret := &corev1.Secret{}
-	if err := f.Client.Get(ctx, types.NamespacedName{
+	if err := f.Reader.Get(ctx, types.NamespacedName{
 		Name:      f.SecretName,
 		Namespace: namespace,
 	}, secret); err != nil {
 		return nil, fmt.Errorf("get credentials secret %q in namespace %q: %w", f.SecretName, namespace, err)
 	}
 
-	url := string(secret.Data["POWERADMIN_URL"])
-	apiKey := string(secret.Data["POWERADMIN_API_KEY"])
-	if url == "" || apiKey == "" {
-		return nil, fmt.Errorf("secret %q in namespace %q must contain POWERADMIN_URL and POWERADMIN_API_KEY", f.SecretName, namespace)
+	base := string(secret.Data["POWERADMIN_URL"])
+	key := string(secret.Data["POWERADMIN_API_KEY"])
+	if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
+		return nil, ErrInvalidKey
+	}
+	if !validEndpoint(base, f.AllowHTTP) {
+		return nil, ErrInvalidEndpoint
 	}
 
-	return pa.NewClient(pa.WithBaseURL(url), pa.WithAPIKey(apiKey))
+	// Do not forward credentials or replay writes through redirects.
+	return pa.NewClient(pa.WithBaseURL(base), pa.WithAPIKey(key), pa.WithHTTPClient(&http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("poweradmin redirects are disabled")
+		},
+	}))
+}
+
+// A deployment path is allowed, but credentials and query parameters are not.
+func validEndpoint(raw string, allowHTTP bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || strings.ContainsAny(raw, "?#") ||
+		(u.Scheme != "https" && (!allowHTTP || u.Scheme != "http")) {
+		return false
+	}
+	host := u.Hostname()
+	if net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(strings.ToLower(host))) != 0 {
+		return false
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		return err == nil && port > 0
+	}
+	return !strings.HasSuffix(u.Host, ":")
 }

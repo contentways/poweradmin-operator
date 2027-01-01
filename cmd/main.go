@@ -82,6 +82,8 @@ func main() {
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	var credentialsSecretName string
+	var allowHTTP bool
+	flag.BoolVar(&allowHTTP, "allow-http", false, "Allow plaintext Poweradmin connections for local development")
 	flag.StringVar(&credentialsSecretName, "credentials-secret-name", "poweradmin-credentials",
 		"Name of the Secret containing POWERADMIN_URL and POWERADMIN_API_KEY in each namespace.")
 	opts := zap.Options{
@@ -184,7 +186,8 @@ func main() {
 	}
 
 	clientFactory := &paclient.SecretFactory{
-		Client:     mgr.GetClient(),
+		Reader:     mgr.GetAPIReader(),
+		AllowHTTP:  allowHTTP,
 		SecretName: credentialsSecretName,
 	}
 

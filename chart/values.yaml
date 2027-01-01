@@ -1,6 +1,11 @@
 # Copyright 2026 Patrick Omland.
 # SPDX-License-Identifier: Apache-2.0
 
+poweradmin:
+  credentialsSecretName: poweradmin-credentials
+  # Only enable for local development. HTTP exposes the API key.
+  allowHTTP: false
+
 controllerManager:
   manager:
     args:
@@ -44,4 +49,4 @@ serviceAccount:
   automount: true
   create: true
   name: ""
-nameOverride: "padmin-operator"
+nameOverride: "poweradmin-operator"
